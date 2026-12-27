@@ -1,0 +1,65 @@
+name: Publier Faynn Control Center
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (exemple: 44.0.0)'
+        required: true
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Recuperer le projet
+        uses: actions/checkout@v4
+      - name: Installer .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Determiner la version
+        id: version
+        shell: pwsh
+        run: |
+          if ('${{ github.event_name }}' -eq 'workflow_dispatch') {
+            $version = '${{ inputs.version }}'
+          } else {
+            $version = '${{ github.ref_name }}' -replace '^v', ''
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Version invalide (attendu: X.Y.Z)' }
+          "number=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+      - name: Publier Windows x64
+        shell: pwsh
+        run: |
+          dotnet restore ./ControlCenter.csproj
+          if ($LASTEXITCODE -ne 0) { throw 'Echec restore' }
+          dotnet publish ./ControlCenter.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=false -p:Version=${{ steps.version.outputs.number }} --output "$env:RUNNER_TEMP\FaynnPublish"
+          if ($LASTEXITCODE -ne 0) { throw 'Echec compilation' }
+          if (-not (Test-Path "$env:RUNNER_TEMP\FaynnPublish\*.exe")) { throw 'Executable introuvable' }
+      - name: Preparer ZIP et SHA256
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'FaynnControlCenter-win-x64.zip'
+          Compress-Archive -Path "$env:RUNNER_TEMP\FaynnPublish\*" -DestinationPath $zip -Force
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          Set-Content -Path "$zip.sha256" -Value "$hash  FaynnControlCenter-win-x64.zip" -Encoding ascii
+      - name: Creer la Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: pwsh
+        run: |
+          $tag = '${{ steps.version.outputs.tag }}'
+          $zip = Join-Path $env:RUNNER_TEMP 'FaynnControlCenter-win-x64.zip'
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { throw "La release $tag existe deja; publication annulee" }
+          gh release create $tag $zip "$zip.sha256" --title "Faynn Control Center $tag" --notes "Version Windows x64 de Faynn Control Center." --target '${{ github.sha }}'
+          if ($LASTEXITCODE -ne 0) { throw 'Echec publication GitHub Release' }
